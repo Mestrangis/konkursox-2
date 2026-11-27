@@ -988,6 +988,39 @@ function questionsScreen(m) {
     ])
   ])
   load.disabled = !sel
+  // filtro por etiqueta y dificultad: lo aplica el panel (es el mismo que su lista) y manda solo las que cumplen
+  const fsel = (label, opts, value, key) => {
+    const el = h('select', 'inp', { height: 44, fontSize: 14, flex: 1, minWidth: 0 })
+    el.setAttribute('aria-label', label)
+    for (const [v, t] of opts) {
+      const o = h('option', null, null, [t])
+      o.value = v
+      o.selected = v === value
+      el.append(o)
+    }
+    el.addEventListener('change', () => send({ t: 'bank', ref: b && b.ref ? b.ref : undefined, [key]: el.value }))
+    return el
+  }
+  const tags = (b && b.tags) || []
+  const filters =
+    b && s.liveGame !== 'escalera'
+      ? h('div', '', { display: 'flex', gap: 8 }, [
+          tags.length ? fsel('Etiqueta', [['', 'Todas las etiquetas'], ...tags.map((t) => [t, t])], b.tag || '', 'tag') : null,
+          fsel(
+            'Dificultad',
+            [
+              ['', 'Cualquier dificultad'],
+              ['facil', 'Fácil'],
+              ['media', 'Media'],
+              ['dificil', 'Difícil']
+            ],
+            b.dif || '',
+            'dif'
+          )
+        ])
+      : null
+  const total = b ? (b.total != null ? b.total : b.items.length) : 0
+  const matched = b ? (b.matched != null ? b.matched : b.items.length) : 0
   add(
     m,
     h('div', '', { display: 'flex', alignItems: 'center', gap: 8 }, [
@@ -999,9 +1032,10 @@ function questionsScreen(m) {
         () => b && b.banks.length && openSheet(bankSheet)
       )
     ]),
+    filters,
     search,
     h('div', '', { display: 'flex', alignItems: 'center', gap: 10, fontSize: 13 }, [
-      h('span', 'mut', { flex: 1 }, [b ? `${b.items.length} preguntas · ${b.items.filter((x) => x.used).length} usadas` : 'Cargando…']),
+      h('span', 'mut', { flex: 1 }, [b ? (matched < total ? `${matched} de ${total} preguntas` : `${total} preguntas · ${b.items.filter((x) => x.used).length} usadas`) : 'Cargando…']),
       'Ocultar usadas',
       tap(h('button', 'sw' + (S.hideUsed ? ' on' : '')), () => ((S.hideUsed = !S.hideUsed), render()))
     ]),
@@ -1020,6 +1054,7 @@ function questionsScreen(m) {
         )
       )
     ),
+    b && b.more ? h('div', 'mut', { fontSize: 13, padding: '6px 2px' }, [`y ${b.more} más: filtra por etiqueta o dificultad para verlas`]) : null,
     tap(
       load,
       () => {

@@ -1,5 +1,7 @@
 // Preparar la escalera: preguntas de cualquier banco de Tipo test o Sí o no (o un banco de escalera ya guardado), en orden.
-import { isPlayable, type Question } from '../../../shared/questions'
+import { DIF_LABEL, DIFICULTADES, isPlayable, type Question } from '../../../shared/questions'
+import { byDifficulty, cleanFilter, isFiltering, matchFilter, tagsOf, type QFilter } from '../../../shared/qfilter'
+import { TRIVIA_DISCARDED_FILE } from '../../../shared/trivia'
 import type { LadderPick } from '../../../shared/quiz'
 import { btn, h, openDialog, type Ctx } from '../ui'
 import { mixDialog } from './mix'
@@ -16,8 +18,14 @@ export async function editLadderPlan(ctx: Ctx): Promise<void> {
   await Promise.all([...sources, ...saved].map((b) => ctx.lib.get(b.ref)))
   let plan: LadderPick[] = [...ctx.state.quiz.ladder.plan]
   const levels = ctx.state.quiz.ladder.levels.length
-  let srcRef = sources[0]?.ref ?? ''
-  let filter = ''
+  /** "*" = todos los bancos (sin las descartadas de la Trivia) o un banco */
+  let srcRef = '*'
+  // filtros como en la Biblioteca, recordados por banco
+  const fkey = () => `escalera|${srcRef}`
+  let filt: QFilter = cleanFilter(ctx.state.prefs.filters[fkey()])
+  const saveFilter = () => ctx.send({ type: 'setFilterPref', key: fkey(), filter: { ...filt, text: '' } })
+  const chosen = new Set<string>()
+  const LIMIT = 300
 
   const listEl = h('div', '', { display: 'flex', flexDirection: 'column', gap: 4, overflow: 'auto', maxHeight: 460, minHeight: 200 })
   const pickEl = h('div', '', { display: 'flex', flexDirection: 'column', gap: 4, overflow: 'auto', maxHeight: 400 })
@@ -62,49 +70,141 @@ export async function editLadderPlan(ctx: Ctx): Promise<void> {
       listEl.append(h('div', 'mut', { padding: 12, fontSize: 13 }, ['Añade preguntas desde la derecha, o carga un banco de escalera guardado. Arrastra para ordenarlas (1 = la más fácil).']))
   }
 
+  const keyOf = (ref: string, id: string) => `${ref}::${id}`
+  const scope = () => (srcRef === '*' ? sources.filter((b) => b.file !== TRIVIA_DISCARDED_FILE) : sources.filter((b) => b.ref === srcRef))
+  /** preguntas del ámbito que no están ya en la escalera */
+  function candidates(): { ref: string; q: Question }[] {
+    const inPlan = new Set(plan.map((p) => keyOf(p.ref, p.id)))
+    return scope().flatMap((b) => (ctx.lib.peek(b.ref)?.preguntas ?? []).filter((q) => isPlayable(q) && !inPlan.has(keyOf(b.ref, q.id))).map((q) => ({ ref: b.ref, q })))
+  }
+  /** añade (ordenadas de fácil a difícil, detrás de las que ya hay) */
+  function add(items: { ref: string; q: Question }[]): void {
+    if (!items.length) return ctx.toast('No hay preguntas que añadir')
+    for (const it of byDifficulty(items, (x) => x.q)) plan.push({ ref: it.ref, id: it.q.id })
+    for (const it of items) chosen.delete(keyOf(it.ref, it.q.id))
+    paintPlan()
+    paintPick()
+  }
+
+  const chipsEl = h('div', '', { display: 'flex', flexDirection: 'column', gap: 4 })
+  const actionsEl = h('div', '', { display: 'flex', gap: 6, flexWrap: 'wrap' })
   function paintPick(): void {
-    const bank = ctx.lib.peek(srcRef)
-    const inPlan = new Set(plan.map((p) => `${p.ref}::${p.id}`))
-    const f = filter.trim().toLowerCase()
-    const qs = (bank?.preguntas ?? []).filter((q) => isPlayable(q) && (!f || q.enunciado.toLowerCase().includes(f)))
+    const all = candidates()
+    const shown = all.filter((x) => matchFilter(x.q, filt))
+    const chip = (label: string, on: boolean, act: () => void, n?: number) => {
+      const c = h('button', `chip${on ? ' on' : ''}`, {}, [label, ...(n === undefined ? [] : [h('span', 'chip-n', {}, [String(n)])])])
+      c.onclick = () => {
+        act()
+        saveFilter()
+        paintPick()
+      }
+      return c
+    }
+    // etiquetas / categorías del ámbito, con cuántas quedan de cada una con el resto de filtros
+    const count = new Map<string, number>()
+    for (const x of all) if (matchFilter(x.q, { ...filt, tags: [] })) for (const t of x.q.etiquetas ?? []) count.set(t, (count.get(t) ?? 0) + 1)
+    const tags = tagsOf(all.map((x) => x.q))
+    chipsEl.replaceChildren(
+      ...(tags.length
+        ? [
+            h('div', 'chips', { maxHeight: 76, overflow: 'auto' }, [
+              chip('Todas', !filt.tags.length, () => (filt.tags = [])),
+              ...tags.map((t) => chip(t, filt.tags.includes(t), () => (filt.tags = filt.tags.includes(t) ? filt.tags.filter((x) => x !== t) : [...filt.tags, t]), count.get(t) ?? 0))
+            ])
+          ]
+        : []),
+      h('div', 'chips', {}, [
+        chip('Cualquier dificultad', !filt.dif, () => (filt.dif = '')),
+        ...DIFICULTADES.map((d) => chip(DIF_LABEL[d], filt.dif === d, () => (filt.dif = filt.dif === d ? '' : d))),
+        chip('Sin usar', filt.unused, () => (filt.unused = !filt.unused)),
+        chip('Falta imagen', filt.noImage, () => (filt.noImage = !filt.noImage))
+      ])
+    )
+    const missing = levels - plan.length
+    const n = missing > 0 ? missing : levels
+    const picked = shown.filter((x) => chosen.has(keyOf(x.ref, x.q.id)))
+    actionsEl.replaceChildren(
+      ...(picked.length ? [btn(`Añadir las elegidas (${picked.length})`, () => add(picked), 'b sm acc')] : []),
+      btn(`Añadir las filtradas (${shown.length})`, () => add(shown), 'b sm'),
+      btn(
+        `Añadir ${n} al azar de las filtradas`,
+        () => {
+          const a = [...shown]
+          for (let i = a.length - 1; i > 0; i--) {
+            const j = Math.floor(Math.random() * (i + 1))
+            ;[a[i], a[j]] = [a[j], a[i]]
+          }
+          add(a.slice(0, n))
+        },
+        'b sm'
+      )
+    )
+    const many = srcRef === '*'
     pickEl.replaceChildren(
-      ...qs.map((q) => {
-        const added = inPlan.has(`${srcRef}::${q.id}`)
-        return h('div', '', { display: 'flex', alignItems: 'center', gap: 8, padding: '4px 2px' }, [
-          h('span', '', { flex: 1, minWidth: 0, fontSize: 13, opacity: added || q.usada ? 0.5 : 1 }, [q.enunciado, q.usada ? ' (usada)' : '']),
-          btn(
-            added ? 'Añadida' : 'Añadir',
-            () => {
-              if (added) return
-              plan.push({ ref: srcRef, id: q.id })
-              paintPlan()
-              paintPick()
-            },
-            added ? 'b sm ghost' : 'b sm acc'
-          )
+      ...shown.slice(0, LIMIT).map((x) => {
+        const k = keyOf(x.ref, x.q.id)
+        const chk = h('input', 'chk')
+        chk.type = 'checkbox'
+        chk.checked = chosen.has(k)
+        chk.setAttribute('aria-label', 'Elegir esta pregunta')
+        chk.onchange = () => {
+          if (chk.checked) chosen.add(k)
+          else chosen.delete(k)
+          paintPick()
+        }
+        const meta = [x.q.dificultad ? DIF_LABEL[x.q.dificultad] : '', ...(x.q.etiquetas ?? []).slice(0, 1), many ? (ctx.lib.info(x.ref)?.nombre ?? '') : '', x.q.usada ? 'usada' : '']
+          .filter(Boolean)
+          .join(' · ')
+        const row = h('label', '', { display: 'flex', alignItems: 'center', gap: 8, padding: '4px 2px', cursor: 'pointer' }, [
+          chk,
+          h('span', '', { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', gap: 1, opacity: x.q.usada ? 0.55 : 1 }, [
+            h('span', '', { fontSize: 13 }, [x.q.enunciado]),
+            h('span', 'mut', { fontSize: 11 }, [meta])
+          ]),
+          btn('Añadir', () => add([x]), 'b sm ghost')
         ])
+        return row
       })
     )
-    if (!qs.length) pickEl.append(h('div', 'mut', { padding: 10, fontSize: 13 }, ['No hay preguntas jugables en este banco.']))
+    if (shown.length > LIMIT) pickEl.append(h('div', 'mut', { padding: 8, fontSize: 12 }, [`y ${shown.length - LIMIT} más: usa los filtros para verlas`]))
+    if (!shown.length) pickEl.append(h('div', 'mut', { padding: 10, fontSize: 13 }, [all.length ? 'Ninguna pregunta cumple los filtros.' : 'No hay más preguntas jugables aquí.']))
+    clearBtn.style.display = isFiltering(filt) ? '' : 'none'
   }
 
   const srcSel = h('select', 'inp')
+  const allOpt = h('option', '', {}, ['Todos los bancos (sin las descartadas)'])
+  allOpt.value = '*'
+  srcSel.append(allOpt)
   for (const b of sources) {
     const o = h('option', '', {}, [`${b.tipo === 'sino' ? 'Sí o no' : 'Test'} · ${b.nombre} (${b.count})`])
     o.value = b.ref
     srcSel.append(o)
   }
+  srcSel.value = srcRef
   srcSel.onchange = () => {
     srcRef = srcSel.value
+    const text = filt.text
+    filt = { ...cleanFilter(ctx.state.prefs.filters[fkey()]), text }
+    chosen.clear()
     paintPick()
   }
-  const search = h('input', 'inp')
+  const search = h('input', 'inp', { flex: 1, minWidth: 0 })
   search.placeholder = 'Buscar'
   search.oninput = () => {
-    filter = search.value
+    filt.text = search.value
     paintPick()
   }
-  const savedSel = h('select', 'inp', { flex: 1 })
+  const clearBtn = btn(
+    'Quitar filtros',
+    () => {
+      filt = { tags: [], dif: '', unused: false, noImage: false, text: '' }
+      search.value = ''
+      saveFilter()
+      paintPick()
+    },
+    'b sm ghost'
+  )
+  const savedSel = h('select', 'inp', { flex: 'none' })
   savedSel.append(h('option', '', {}, [saved.length ? 'Cargar un banco de escalera guardado…' : 'No hay bancos de escalera guardados']))
   ;(savedSel.firstChild as HTMLOptionElement).value = ''
   for (const b of saved) {
@@ -158,7 +258,14 @@ export async function editLadderPlan(ctx: Ctx): Promise<void> {
             )
           ])
         ]),
-        h('div', '', { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }, [h('span', 'lbl', {}, ['Añadir de Tipo test o Sí o no']), srcSel, search, pickEl])
+        h('div', '', { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }, [
+          h('span', 'lbl', {}, ['Añadir de Tipo test o Sí o no']),
+          srcSel,
+          chipsEl,
+          h('div', '', { display: 'flex', gap: 6 }, [search, clearBtn]),
+          actionsEl,
+          pickEl
+        ])
       ]),
       h('div', 'dlg-actions', {}, [
         btn('Cancelar', close, 'b'),

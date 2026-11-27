@@ -4,7 +4,8 @@ import { isPlayable } from '../../shared/questions'
 import { acceptRemote, buildSnapshot, cmdToActions, snapKey, type RemoteCmd, type RemoteEnvelope } from '../../shared/remote'
 import type { GameId, SceneId } from '../../shared/scene'
 import type { GameState } from '../../shared/types'
-import { bankFor, orderedQuestions, setBankFor } from './screens/common'
+import { matchFilter, tagsOf, type QFilter } from '../../shared/qfilter'
+import { bankFor, listFilter, orderedQuestions, setBankFor } from './screens/common'
 import { planQuestion } from './screens/ladderPlan'
 import { btn, h, openDialog, sw, type Ctx, type Screen, type ScreenId } from './ui'
 
@@ -112,7 +113,7 @@ export function initRemote(d: Deps): { render(s: GameState): void; openDialog():
   }
 
   /** Lista de preguntas para "Elegir pregunta". */
-  function sendBank(refWanted?: string): void {
+  function sendBank(refWanted?: string, want?: { tag?: string; dif?: string }): void {
     const s = ctx.state
     const g = s.liveGame
     if (g === 'rosco') return window.konk.remoteBank({ game: g, ref: null, banks: [], items: [] })
@@ -128,11 +129,23 @@ export function initRemote(d: Deps): { render(s: GameState): void; openDialog():
     const ref = bankFor(ctx, g)
     const go = () => {
       const cur = s.quiz.slots[g]
-      const items = orderedQuestions(ctx, ref)
-        .filter(isPlayable)
-        .map((q, i) => ({ ref, id: q.id, n: i + 1, t: q.enunciado.slice(0, 140), used: !!q.usada, cur: !!cur && cur.key === `${ref}::${q.id}` }))
+      // filtro por etiqueta y dificultad: es el de la lista de la derecha del panel (se recuerda por banco)
+      let f: QFilter = listFilter(ctx, ref)
+      if (want && ref && (want.tag !== undefined || want.dif !== undefined)) {
+        f = {
+          ...f,
+          ...(want.tag !== undefined ? { tags: want.tag ? [want.tag] : [] } : {}),
+          ...(want.dif !== undefined ? { dif: (['facil', 'media', 'dificil'].includes(want.dif) ? want.dif : '') as QFilter['dif'] } : {})
+        }
+        ctx.send({ type: 'setFilterPref', key: `lista|${ref}`, filter: f })
+      }
+      const all = orderedQuestions(ctx, ref).filter(isPlayable)
+      const shown = all.map((q, i) => ({ q, i })).filter(({ q }) => matchFilter(q, { ...f, unused: false, noImage: false, text: '' }))
+      // un mensaje de Ably no puede pasar de 64 KB: con bancos enormes (la Trivia) van las primeras y se avisa
+      const MAX = 150
+      const items = shown.slice(0, MAX).map(({ q, i }) => ({ ref, id: q.id, n: i + 1, t: q.enunciado.slice(0, 120), used: !!q.usada, cur: !!cur && cur.key === `${ref}::${q.id}` }))
       const banks = ctx.lib.banksOf(g).map((b) => ({ ref: b.ref, name: b.nombre, count: b.count, used: b.used }))
-      window.konk.remoteBank({ game: g, ref, banks, items })
+      window.konk.remoteBank({ game: g, ref, banks, items, tags: tagsOf(all), tag: f.tags[0] ?? '', dif: f.dif, total: all.length, matched: shown.length, more: Math.max(0, shown.length - MAX) })
     }
     if (ref && !ctx.lib.peek(ref)) void ctx.lib.get(ref).then(go)
     else go()
@@ -141,7 +154,7 @@ export function initRemote(d: Deps): { render(s: GameState): void; openDialog():
   function run(cmd: RemoteCmd): void {
     const s = ctx.state
     if (cmd.t === 'hello') return publish(true)
-    if (cmd.t === 'bank') return sendBank(cmd.ref)
+    if (cmd.t === 'bank') return sendBank(cmd.ref, { tag: typeof cmd.tag === 'string' ? cmd.tag : undefined, dif: typeof cmd.dif === 'string' ? cmd.dif : undefined })
     const acts = cmdToActions(cmd, s)
     if (acts) {
       for (const a of acts) ctx.send(a)

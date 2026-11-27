@@ -20,18 +20,22 @@ export interface Pick {
 }
 
 const DIF_ORDER: Record<string, number> = { facil: 0, media: 1, '': 1, dificil: 2 }
+// la receta de cada juego se guarda en el estado (viaja con «Exportar todo»); antes iba en localStorage
 const store = {
-  get(k: string): MixRow[] | null {
+  get(ctx: Ctx, kind: MixKind): MixRow[] | null {
+    const saved = ctx.state.prefs.mixes[kind]
+    if (saved?.length) return saved.map((r) => ({ ...r, dif: (r.dif || '') as MixRow['dif'] }))
     try {
-      const v = JSON.parse(localStorage.getItem(k) ?? 'null')
+      const v = JSON.parse(localStorage.getItem(`konk.mix.${kind}`) ?? 'null')
       return Array.isArray(v) ? v : null
     } catch {
       return null
     }
   },
-  set(k: string, v: MixRow[]) {
+  set(ctx: Ctx, kind: MixKind, rows: MixRow[]) {
+    ctx.send({ type: 'setMixPref', kind, rows })
     try {
-      localStorage.setItem(k, JSON.stringify(v))
+      localStorage.removeItem(`konk.mix.${kind}`)
     } catch {
       /* sin almacenamiento */
     }
@@ -104,8 +108,7 @@ export async function mixDialog(ctx: Ctx, kind: MixKind): Promise<{ ref: string;
   const banks = sourceBanks(ctx, kind)
   await Promise.all(banks.map((b) => ctx.lib.get(b.ref)))
   const levels = ctx.state.quiz.ladder.levels.length
-  const key = `konk.mix.${kind}`
-  let rows: MixRow[] = store.get(key) ?? [{ src: '*', dif: '', count: kind === 'escalera' ? levels : 20 }]
+  let rows: MixRow[] = store.get(ctx, kind) ?? [{ src: '*', dif: '', count: kind === 'escalera' ? levels : 20 }]
   const tagsOf = (bs: LibBankInfo[]) => [...new Set(bs.flatMap((b) => (ctx.lib.peek(b.ref)?.preguntas ?? []).flatMap((q) => q.etiquetas ?? [])))].sort((a, b) => a.localeCompare(b, 'es'))
   // tus etiquetas aparte; las de la Trivia son sus categorías
   const tags = tagsOf(banks.filter((b) => !isTrivia(b)))
@@ -227,7 +230,7 @@ export async function mixDialog(ctx: Ctx, kind: MixKind): Promise<{ ref: string;
           kind === 'escalera' ? 'Preparar la escalera' : 'Crear la partida',
           () => {
             rows = rows.filter((r) => r.src)
-            store.set(key, rows)
+            store.set(ctx, kind, rows)
             result = build(ctx, kind, rows)
             close()
           },

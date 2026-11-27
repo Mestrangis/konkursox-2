@@ -1,5 +1,6 @@
 // Piezas compartidas por las pantallas de juego: lista de preguntas del banco, pasos del flujo, botón grande.
-import { isPlayable, questionKey, type Question } from '../../../shared/questions'
+import { DIF_LABEL, DIFICULTADES, isPlayable, questionKey, type Question } from '../../../shared/questions'
+import { cleanFilter, emptyFilter, matchFilter, tagsOf, type QFilter } from '../../../shared/qfilter'
 import type { LibType } from '../../../shared/library'
 import type { CurrentQuestion, QuizAction } from '../../../shared/quiz'
 import { imageView } from '../../../shared/questionImage'
@@ -70,9 +71,13 @@ export function shuffleBank(ctx: Ctx, ref: string): void {
   store.set(`konk.order.${ref}`, JSON.stringify(ids))
 }
 
-/** Siguiente pregunta sin usar del banco (después de la actual). */
+/** Filtro recordado de la lista de la derecha para un banco (etiqueta, dificultad, sin usar). */
+export const listFilter = (ctx: Ctx, ref: string | null): QFilter => (ref ? cleanFilter(ctx.state.prefs.filters[`lista|${ref}`]) : emptyFilter())
+
+/** Siguiente pregunta sin usar del banco (después de la actual), dentro del filtro de la lista. */
 export function nextUnused(ctx: Ctx, ref: string | null, currentKey?: string): Question | undefined {
-  const list = orderedQuestions(ctx, ref)
+  const f = listFilter(ctx, ref)
+  const list = orderedQuestions(ctx, ref).filter((q) => matchFilter(q, { ...f, unused: false, text: '' }))
   const i = currentKey ? list.findIndex((q) => questionKey(ref ?? '', q.id) === currentKey) : -1
   return [...list.slice(i + 1), ...list.slice(0, i + 1)].find((q) => !q.usada && questionKey(ref ?? '', q.id) !== currentKey)
 }
@@ -134,9 +139,27 @@ export function questionList(ctx: Ctx, tipo: LibType, onPick: (q: Question, ref:
     render(ctx.state)
   }
   search.oninput = () => render(ctx.state)
+  // fila compacta de filtros (se recuerda por banco); en la escalera manda el orden de los escalones
+  const tagSel = h('select', 'inp', { height: 30, fontSize: 12, flex: 1, minWidth: 0 })
+  tagSel.setAttribute('aria-label', 'Etiqueta')
+  const difSel = h('select', 'inp', { height: 30, fontSize: 12, flex: 1, minWidth: 0 })
+  difSel.setAttribute('aria-label', 'Dificultad')
+  const unusedBtn = h('button', 'chip', { height: 30, flex: 'none' }, ['Sin usar'])
+  const setFilter = (patch: Partial<QFilter>) => {
+    const ref = bankFor(ctx, tipo)
+    if (!ref) return
+    ctx.send({ type: 'setFilterPref', key: `lista|${ref}`, filter: { ...listFilter(ctx, ref), ...patch, text: '' } })
+  }
+  tagSel.onchange = () => setFilter({ tags: tagSel.value ? [tagSel.value] : [] })
+  difSel.onchange = () => setFilter({ dif: difSel.value as QFilter['dif'] })
+  unusedBtn.onclick = () => setFilter({ unused: !listFilter(ctx, bankFor(ctx, tipo)).unused })
+  const filterRow = h('div', 'qfilters', { display: tipo === 'escalera' ? 'none' : 'flex', gap: 6 }, [tagSel, difSel, unusedBtn])
+  const filterCount = h('span', 'mut', { fontSize: 11, display: 'none' })
   const el = h('div', 'pnl qlist', {}, [
     h('div', '', { display: 'flex', alignItems: 'center', gap: 8 }, [title, mix, shuffle]),
     bankSel,
+    filterRow,
+    filterCount,
     h('div', '', { display: 'flex', gap: 6 }, [search, resetUsed]),
     items,
     h('span', 'mut', { fontSize: 11 }, ['Tachadas: ya usadas (al revelarlas). ↺ o clic derecho para desmarcar.'])
@@ -158,32 +181,49 @@ export function questionList(ctx: Ctx, tipo: LibType, onPick: (q: Question, ref:
     }
     const info = ctx.lib.info(ref)
     title.textContent = `Preguntas · ${info?.nombre ?? '-'}`
-    const q = search.value.trim().toLowerCase()
     const list = orderedQuestions(ctx, ref)
-    items.replaceChildren(
-      ...list
-        .map((x, i) => ({ x, i }))
-        .filter(({ x }) => !q || [x.enunciado, ...x.opciones, x.autor ?? '', x.nota_presentador ?? ''].join(' ').toLowerCase().includes(q))
-        .map(({ x, i }) => {
-          const isCur = current?.key === questionKey(ref ?? '', x.id)
-          const unmark = () => ref && ctx.lib.markUsed(ref, [x.id], false)
-          const undo = h('button', 'x', { flex: 'none', fontSize: 14 }, ['↺'])
-          undo.title = 'Desmarcar como usada'
-          undo.onclick = (e) => {
-            e.stopPropagation()
-            unmark()
-          }
-          const row = h('div', `ql${isCur ? ' cur' : x.usada ? ' used' : ''}`, {}, [h('span', 'n', {}, [String(i + 1)]), h('span', 'qx', {}, [x.enunciado]), ...(x.usada ? [undo] : [])])
-          row.title = x.usada ? `${x.enunciado}\n(usada: clic derecho para desmarcarla)` : x.enunciado
-          row.onclick = () => ref && onPick(x, ref)
-          row.oncontextmenu = (e) => {
-            if (!x.usada) return
-            e.preventDefault()
-            unmark()
-          }
-          return row
+    const f: QFilter = tipo === 'escalera' ? { ...emptyFilter(), text: search.value } : { ...listFilter(ctx, ref), text: search.value }
+    const opt = (sel: HTMLSelectElement, opts: [string, string][], value: string) => {
+      if (document.activeElement === sel) return
+      sel.replaceChildren(
+        ...opts.map(([v, t]) => {
+          const o = h('option', '', {}, [t])
+          o.value = v
+          o.selected = v === value
+          return o
         })
+      )
+    }
+    const tags = tagsOf(list)
+    opt(tagSel, [['', tags.length ? 'Todas las etiquetas' : 'Sin etiquetas'], ...tags.map((t) => [t, t] as [string, string])], f.tags[0] ?? '')
+    tagSel.disabled = !tags.length
+    opt(difSel, [['', 'Cualquier dificultad'], ...DIFICULTADES.map((d) => [d, DIF_LABEL[d]] as [string, string])], f.dif)
+    unusedBtn.classList.toggle('on', f.unused)
+    const shown = list.map((x, i) => ({ x, i })).filter(({ x }) => matchFilter(x, f))
+    filterCount.textContent = shown.length < list.length ? `${shown.length} de ${list.length} preguntas con este filtro` : ''
+    filterCount.style.display = shown.length < list.length ? '' : 'none'
+    items.replaceChildren(
+      ...shown.map(({ x, i }) => {
+        const isCur = current?.key === questionKey(ref ?? '', x.id)
+        const unmark = () => ref && ctx.lib.markUsed(ref, [x.id], false)
+        const undo = h('button', 'x', { flex: 'none', fontSize: 14 }, ['↺'])
+        undo.title = 'Desmarcar como usada'
+        undo.onclick = (e) => {
+          e.stopPropagation()
+          unmark()
+        }
+        const row = h('div', `ql${isCur ? ' cur' : x.usada ? ' used' : ''}`, {}, [h('span', 'n', {}, [String(i + 1)]), h('span', 'qx', {}, [x.enunciado]), ...(x.usada ? [undo] : [])])
+        row.title = x.usada ? `${x.enunciado}\n(usada: clic derecho para desmarcarla)` : x.enunciado
+        row.onclick = () => ref && onPick(x, ref)
+        row.oncontextmenu = (e) => {
+          if (!x.usada) return
+          e.preventDefault()
+          unmark()
+        }
+        return row
+      })
     )
+    if (ref && list.length && !shown.length) items.append(h('div', 'mut', { padding: 8, fontSize: 12 }, ['Ninguna pregunta cumple el filtro.']))
     if (ref && !list.length) items.append(h('div', 'mut', { padding: 8, fontSize: 12 }, [ctx.lib.peek(ref) ? 'Banco vacío: añade preguntas en Biblioteca.' : 'Cargando…']))
     void s
   }

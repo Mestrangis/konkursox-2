@@ -1,5 +1,6 @@
 // Tipos compartidos entre main, preload y renderers.
 import type { Gender } from './games'
+import type { QFilter } from './qfilter'
 import type { QuizAction, QuizState } from './quiz'
 import type { RoscoAction, RoscoState } from './rosco'
 import type { EffectsAction, EffectsState } from './effects'
@@ -134,7 +135,21 @@ export interface GameState {
   show: ShowState
   /** personas del grupo (opciones de "quién lo dijo" y juegos futuros) */
   people: Person[]
+  /** preferencias del panel que viajan con «Exportar todo» */
+  prefs: Prefs
   runtime: RuntimeState
+}
+
+export interface MixRowPref {
+  src: string
+  dif: string
+  count: number | null
+}
+export interface Prefs {
+  /** filtros recordados: clave = "lugar|ref del banco" (p. ej. "lista|test/general.json") */
+  filters: Record<string, QFilter>
+  /** recetas de «Mezclar…» por juego (test, sino, escalera) */
+  mixes: Record<string, MixRowPref[]>
 }
 
 export type Action =
@@ -155,6 +170,8 @@ export type Action =
   | { type: 'setAudio'; patch: Partial<AudioConfig> }
   | { type: 'setCaptureHealth'; who: 'plato' | 'panel'; health: CaptureHealth; error?: string }
   | { type: 'setUpdate'; status: UpdateStatus }
+  | { type: 'setFilterPref'; key: string; filter: QFilter | null }
+  | { type: 'setMixPref'; kind: string; rows: MixRowPref[] }
   | { type: 'restartCapture' }
   | { type: 'setRemote'; patch: Partial<RuntimeState['remote']> }
   | QuizAction

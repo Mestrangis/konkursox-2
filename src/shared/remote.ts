@@ -43,7 +43,8 @@ export type RemoteCmd =
   | { t: 'roscoFix'; player: number; index: number; status: 'ok' | 'pasa' }
   | { t: 'timer'; op: 'show' | 'play' | 'reset' }
   | { t: 'load'; ref: string; id: string }
-  | { t: 'bank'; ref?: string }
+  /** tag / dif: filtro de la lista (el mismo que la de la derecha del panel); '' = quitarlo */
+  | { t: 'bank'; ref?: string; tag?: string; dif?: string }
   | { t: 'lowerThird' }
   | { t: 'image'; op: 'q' | 'a' | 'full' }
 

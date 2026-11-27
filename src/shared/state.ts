@@ -41,6 +41,7 @@ export function defaultState(): GameState {
     effects: defaultEffects(),
     show: { played: [], extra: 0 },
     people: [],
+    prefs: { filters: {}, mixes: {} },
     runtime: {
       capture: { plato: 'idle', panel: 'idle' },
       update: { state: 'disabled' },
@@ -54,6 +55,7 @@ export function defaultState(): GameState {
 }
 
 export { contestantOrder } from './order'
+import { cleanFilter, isFiltering } from './qfilter'
 
 const num = (v: unknown, fallback: number): number => (typeof v === 'number' && Number.isFinite(v) ? v : fallback)
 
@@ -61,6 +63,14 @@ export function applyAction(s: GameState, a: Action): GameState {
   switch (a.type) {
     case 'setLayout':
       return { ...s, layout: a.layout }
+    case 'setFilterPref': {
+      const filters = { ...s.prefs.filters }
+      if (a.filter && isFiltering(a.filter)) filters[a.key] = cleanFilter(a.filter)
+      else delete filters[a.key]
+      return { ...s, prefs: { ...s.prefs, filters } }
+    }
+    case 'setMixPref':
+      return { ...s, prefs: { ...s.prefs, mixes: { ...s.prefs.mixes, [a.kind]: a.rows } } }
     case 'setContestant':
       return { ...s, contestants: s.contestants.map((c) => (c.id === a.id ? { ...c, ...a.patch } : c)) }
     case 'addScore':
@@ -169,7 +179,9 @@ export function hydrate(saved: unknown): GameState {
     liveGame: s.liveGame && ['test', 'sino', 'escalera', 'estimacion', 'quien', 'rosco'].includes(s.liveGame) ? s.liveGame : 'test',
     // la fila "quién sale" cambió en la 0.4.1: los estados anteriores empiezan con todos los concursantes
     camsScene: {
-      ...(s.camsScene?.rev === 2 ? { ...d.camsScene, ...s.camsScene, on: { ...d.camsScene.on, ...s.camsScene.on } } : { ...d.camsScene, transition: s.camsScene?.transition ?? d.camsScene.transition }),
+      ...(s.camsScene?.rev === 2
+        ? { ...d.camsScene, ...s.camsScene, on: { ...d.camsScene.on, ...s.camsScene.on } }
+        : { ...d.camsScene, transition: s.camsScene?.transition ?? d.camsScene.transition }),
       // al abrir el programa, la escena Juego empieza con el plano por defecto (salón: sin cámaras)
       noCam: s.plato?.defaultPlano === 'sincam'
     },
@@ -179,8 +191,22 @@ export function hydrate(saved: unknown): GameState {
     // los efectos activos no sobreviven a un reinicio; los sonidos sí
     effects: { ...defaultEffects(), ...(s.effects && typeof s.effects === 'object' ? (s.effects as object) : {}), on: {}, hit: null },
     show: hydrateShow(s.show),
-    people: Array.isArray(s.people) ? (s.people as Person[]).filter((p) => p && typeof p.name === 'string') : []
+    people: Array.isArray(s.people) ? (s.people as Person[]).filter((p) => p && typeof p.name === 'string') : [],
+    prefs: hydratePrefs(s.prefs)
   }
+}
+
+function hydratePrefs(v: unknown): GameState['prefs'] {
+  const o = (v && typeof v === 'object' ? v : {}) as Partial<GameState['prefs']>
+  const filters: GameState['prefs']['filters'] = {}
+  for (const [k, f] of Object.entries(o.filters && typeof o.filters === 'object' ? o.filters : {})) filters[k] = cleanFilter(f)
+  const mixes: GameState['prefs']['mixes'] = {}
+  for (const [k, rows] of Object.entries(o.mixes && typeof o.mixes === 'object' ? o.mixes : {}))
+    if (Array.isArray(rows))
+      mixes[k] = rows
+        .filter((r) => r && typeof r.src === 'string')
+        .map((r) => ({ src: r.src, dif: typeof r.dif === 'string' ? r.dif : '', count: typeof r.count === 'number' && r.count > 0 ? r.count : null }))
+  return { filters, mixes }
 }
 
 /** Lo que se guarda en disco (sin runtime). */
