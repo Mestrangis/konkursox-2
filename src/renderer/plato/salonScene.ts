@@ -3,7 +3,7 @@
 import { formatNumber } from '../../shared/games'
 import { formatPoints, ladderBank, targetFromKey } from '../../shared/quiz'
 import { ROSCO_ALPHABET } from '../../shared/questions'
-import { remainingMs, roscoStats, roscoWinners, type RoscoPlayer } from '../../shared/rosco'
+import { remainingMs, roscoShownLetter, roscoStats, roscoWinners, type RoscoPlayer } from '../../shared/rosco'
 import { activeContestants } from '../../shared/scene'
 import type { ContestantId, GameState, SlotId } from '../../shared/types'
 import { bevelBar, emblem, h, svg, type CamFrameEl } from '../ds/components'
@@ -316,7 +316,23 @@ function buildSalonRosco(s: GameState): Scene {
   const lead = h('span', 'k-caption', { fontSize: 18 })
   const big = h('span', 'k-rosco__letter')
   const def = h('span', 'k-question', { fontSize: 44 })
-  root.append(h('div', 'k-track', { top: 960 }), bevelBar({ box: { x: 100, y: 890, w: 1720, h: 140 }, c: 52 }, [h('span', 'k-rosco__lead', {}, [lead, big]), def], { gap: 30 }))
+  const ansWord = h('span', 'k-rosco__ans-word')
+  const ans = h('span', 'k-rosco__ans', { display: 'none' }, [h('span', 'k-caption', { fontSize: 18 }, ['Respuesta']), ansWord])
+  const defBar = bevelBar(
+    { box: { x: 100, y: 890, w: 1720, h: 140 }, c: 52 },
+    [h('span', 'k-rosco__lead', {}, [lead, big]), h('span', '', { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }, [def, ans])],
+    { gap: 30 }
+  )
+  defBar.classList.add('k-flow')
+  root.append(h('div', 'k-track', { top: 960 }), defBar)
+  /** respuesta bajo la definición (al fallar, hasta pasar el turno) */
+  const showAnswer = (a: string | null) => {
+    ans.style.display = a ? '' : 'none'
+    ansWord.textContent = (a ?? '').toUpperCase()
+    def.style.fontSize = a ? '36px' : ''
+    defBar.style.top = a ? '830px' : ''
+    defBar.style.height = a ? `${890 + 140 - 830}px` : ''
+  }
 
   const update = (st: GameState) => {
     const r = st.rosco
@@ -327,7 +343,7 @@ function buildSalonRosco(s: GameState): Scene {
       b.wrap.style.opacity = isTurn || r.finished || !two ? '1' : '0.5'
       p.letters.forEach((l, j) => {
         const el = b.letters[j]
-        if (el) el.className = `k-lt k-lt--${isTurn && j === p.current && !p.done ? 'cur' : l.status}`
+        if (el) el.className = `k-lt k-lt--${isTurn && j === p.current && !p.done && !r.pending ? 'cur' : l.status}`
       })
       b.name.textContent = targetName(st, p.target)
       b.time.textContent = String(secs(p))
@@ -356,12 +372,15 @@ function buildSalonRosco(s: GameState): Scene {
       big.style.display = 'none'
       def.textContent = `Tiempo agotado para ${targetName(st, p.target)}`
     } else {
-      const l = p.letters[p.current]
+      const { letter: l, answer } = roscoShownLetter(r)
       big.style.display = ''
       lead.textContent = l?.modo === 'contiene' ? 'Contiene la' : 'Con la'
       big.textContent = l?.letra ?? ''
       def.textContent = l?.definicion ?? ''
+      showAnswer(answer)
+      return
     }
+    showAnswer(null)
   }
   update(s)
   return {

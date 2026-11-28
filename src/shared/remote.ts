@@ -4,7 +4,7 @@ import { EFFECTS } from './effects'
 import { formatNumber } from './games'
 import { targetMembers } from './order'
 import { lastMiss, sameTarget, targetKey, turnTargets, type CurrentQuestion, type Target } from './quiz'
-import { roscoStats, roscoWaiting } from './rosco'
+import { roscoShownLetter, roscoStats, roscoWaiting } from './rosco'
 import { imageView } from './questionImage'
 import { activeContestants, currentPlano, currentTurn, hasLiveGame, type GameId, type Plano, type QuizGameId, type SceneId } from './scene'
 import type { Action, GameState, SlotId } from './types'
@@ -39,7 +39,7 @@ export type RemoteCmd =
   | { t: 'music'; op: 'toggle' | 'next' | 'prev' | 'fade' | 'vol'; v?: number }
   | { t: 'auto' }
   | { t: 'guess'; key: string; value: number | null }
-  | { t: 'rosco'; op: 'ok' | 'ko' | 'pasa' | 'clock' | 'swap' }
+  | { t: 'rosco'; op: 'ok' | 'ko' | 'pasa' | 'clock' | 'swap' | 'answer' }
   | { t: 'roscoFix'; player: number; index: number; status: 'ok' | 'pasa' }
   | { t: 'timer'; op: 'show' | 'play' | 'reset' }
   | { t: 'load'; ref: string; id: string }
@@ -232,6 +232,9 @@ export type SnapGame =
       players: { name: string; ok: number; ko: number; pend: number; remainingMs: number; endsAt: number | null; done: boolean; timeUp: boolean; letters: string; status: string; current: number }[]
       def: { letra: string; modo: string; definicion: string; respuesta: string } | null
       lastKo: { player: number; index: number; letra: string } | null
+      /** en espera tras fallo / pasapalabra / tiempo: qué pasó y si el plató enseña la respuesta */
+      pending: { result: string; letra: string } | null
+      showAnswer: boolean
     }
 
 const nameOfTarget = (s: GameState, t: Target | null | undefined): string => {
@@ -317,7 +320,9 @@ function snapGame(s: GameState): SnapGame | null {
     const r = s.rosco
     if (!r.players.length) return null
     const p = r.players[r.turn]
-    const l = p?.letters[p.current]
+    // en espera se sigue viendo la letra en la que falló o pasó (como en el plató)
+    const l = r.pending ? roscoShownLetter(r).letter : p?.letters[p.current]
+    const pd = r.pending && r.players[r.pending.player]?.letters[r.pending.index] ? r.pending : null
     const lk = r.lastKo && r.players[r.lastKo.player]?.letters[r.lastKo.index]?.status === 'ko' ? r.lastKo : null
     return {
       kind: 'rosco',
@@ -341,8 +346,10 @@ function snapGame(s: GameState): SnapGame | null {
           current: pl.current
         }
       }),
-      def: l && !p.done ? { letra: l.letra, modo: l.modo, definicion: l.definicion, respuesta: l.respuesta } : null,
-      lastKo: lk ? { ...lk, letra: r.players[lk.player].letters[lk.index].letra } : null
+      def: l && (!p.done || pd) ? { letra: l.letra, modo: l.modo, definicion: l.definicion, respuesta: l.respuesta } : null,
+      lastKo: lk ? { ...lk, letra: r.players[lk.player].letters[lk.index].letra } : null,
+      pending: pd ? { result: pd.result, letra: r.players[pd.player].letters[pd.index].letra } : null,
+      showAnswer: !!r.showAnswer
     }
   }
   const cur = s.quiz.slots[g] ?? null

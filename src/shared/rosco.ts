@@ -41,10 +41,21 @@ export interface RoscoState {
   awarded: boolean
   /** último fallo marcado (para poder perdonarlo) */
   lastKo?: { player: number; index: number } | null
+  /**
+   * Tras un fallo, un pasapalabra o acabarse el tiempo: el turno se queda con quien jugaba (reloj parado,
+   * su cámara y su rosco en el plató) hasta pulsar "Pasar turno" (o "Continuar" si no hay otro).
+   * index = la letra en la que estaba (el plató sigue enseñando esa definición).
+   */
+  pending?: { player: number; index: number; result: 'ko' | 'pasa' | 'time' } | null
+  /** respuesta correcta visible en el plató bajo la definición de la letra en espera */
+  showAnswer?: boolean
+  /** al fallar, enseñar la respuesta en el plató (Ajuste del rosco; por defecto sí) */
+  revealOnKo?: boolean
 }
 
 export type RoscoAction =
-  | { type: 'roscoConfig'; patch: Partial<Pick<RoscoState, 'bankFile' | 'bankFile2' | 'seconds' | 'pointsPerHit' | 'jackpot'>> }
+  | { type: 'roscoConfig'; patch: Partial<Pick<RoscoState, 'bankFile' | 'bankFile2' | 'seconds' | 'pointsPerHit' | 'jackpot' | 'revealOnKo'>> }
+  | { type: 'roscoShowAnswer'; show: boolean }
   | { type: 'roscoStart'; players: { target: Target; letters: RoscoLetter[] }[]; now?: number }
   | { type: 'roscoMark'; result: 'ok' | 'ko' | 'pasa'; now: number }
   | { type: 'roscoClock'; run: boolean; now: number }
@@ -57,7 +68,7 @@ export type RoscoAction =
   | { type: 'roscoStop' }
 
 export function defaultRosco(): RoscoState {
-  return { active: false, bankFile: null, bankFile2: null, players: [], turn: 0, seconds: 150, pointsPerHit: 10, jackpot: 0, finished: false, awarded: false }
+  return { active: false, bankFile: null, bankFile2: null, players: [], turn: 0, seconds: 150, pointsPerHit: 10, jackpot: 0, finished: false, awarded: false, revealOnKo: true }
 }
 
 /** Una definición por letra (al azar entre las que haya), evitando las de `exclude`. Letras sin definición se omiten. */
@@ -98,8 +109,7 @@ export function remainingMs(p: RoscoPlayer, now: number): number {
 }
 
 const pause = (p: RoscoPlayer, now: number): RoscoPlayer => (p.endsAt === null ? p : { ...p, endsAt: null, remainingMs: Math.max(0, p.endsAt - now) })
-const run = (p: RoscoPlayer, now: number): RoscoPlayer =>
-  p.endsAt !== null || p.done || p.remainingMs <= 0 ? p : { ...p, endsAt: now + p.remainingMs }
+const run = (p: RoscoPlayer, now: number): RoscoPlayer => (p.endsAt !== null || p.done || p.remainingMs <= 0 ? p : { ...p, endsAt: now + p.remainingMs })
 
 /** Tras un cambio, pasa el turno si toca (y arranca el reloj del otro) y detecta el final.
  *  Si al de turno se le acabó el tiempo, el turno NO pasa solo: se espera a "Pasar turno". */
@@ -129,7 +139,12 @@ export function roscoMark(s: RoscoState, result: 'ok' | 'ko' | 'pasa', now: numb
   if (next === null) np = { ...pause(np, now), done: true }
   else np = { ...np, current: next }
   const players = s.players.map((x, i) => (i === s.turn ? np : x))
-  return settle({ ...s, players, lastKo: result === 'ko' ? { player: s.turn, index: p.current } : s.lastKo ?? null }, result !== 'ok', now)
+  const lastKo = result === 'ko' ? { player: s.turn, index: p.current } : (s.lastKo ?? null)
+  // acierto: todo sigue igual (mismo concursante, el reloj no se para)
+  if (result === 'ok') return settle({ ...s, players, lastKo }, false, now)
+  // fallo o pasapalabra: se para y el turno se queda con él hasta "Pasar turno" / "Continuar"
+  const finished = players.every((x) => x.done)
+  return { ...s, players, lastKo, finished, pending: finished ? null : { player: s.turn, index: p.current, result }, showAnswer: !finished && result === 'ko' && s.revealOnKo !== false }
 }
 
 /**
@@ -170,21 +185,33 @@ export function roscoTimeUp(s: RoscoState, now: number): RoscoState {
   const p = s.players[s.turn]
   if (!p || p.endsAt === null || p.endsAt > now) return s
   const players = s.players.map((x, i) => (i === s.turn ? { ...x, endsAt: null, remainingMs: 0, done: true, timeUp: true } : x))
-  return settle({ ...s, players }, false, now)
+  const finished = players.every((x) => x.done)
+  return { ...s, players, finished, pending: finished ? null : { player: s.turn, index: p.current, result: 'time' }, showAnswer: false }
 }
 
-/** "Pasar turno": el otro concursante juega y arranca su reloj (tras acabarse el tiempo, por ejemplo). */
+/** A quién pasa el turno al pulsar el botón: el otro si puede jugar; si no, el mismo ("Continuar"). null = nadie. */
+export function roscoNextTurn(s: RoscoState): number | null {
+  if (!s.active || s.finished) return null
+  const other = s.players.length === 2 ? 1 - s.turn : -1
+  if (other >= 0 && !s.players[other].done) return other
+  return s.players[s.turn] && !s.players[s.turn].done ? s.turn : null
+}
+
+/**
+ * "Pasar turno" (Espacio): juega el otro y arranca SU reloj. Con un solo concursante (o si el otro ya terminó)
+ * es "Continuar": reanuda su propio reloj en la siguiente letra. También sirve para cambiar de turno a mano (Tab).
+ */
 export function roscoPassTurn(s: RoscoState, now: number): RoscoState {
-  if (!s.active || s.finished || s.players.length !== 2) return s
-  const other = 1 - s.turn
-  if (s.players[other].done) return s
-  const players = s.players.map((p, i) => (i === other ? run(p, now) : pause(p, now)))
-  return { ...s, players, turn: other }
+  const to = roscoNextTurn(s)
+  if (to === null) return s
+  // a mano y sin espera, con un solo concursante no hay a quién pasar
+  if (to === s.turn && !s.pending) return s
+  const players = s.players.map((p, i) => (i === to ? run(p, now) : pause(p, now)))
+  return { ...s, players, turn: to, pending: null, showAnswer: false }
 }
 
-/** El concursante en turno está parado esperando a que pulses "Pasar turno". */
-export const roscoWaiting = (s: RoscoState): boolean =>
-  s.active && !s.finished && s.players.length === 2 && !!s.players[s.turn]?.timeUp && !s.players[1 - s.turn].done
+/** El concursante en turno está parado (fallo, pasapalabra o tiempo) esperando a "Pasar turno" / "Continuar". */
+export const roscoWaiting = (s: RoscoState): boolean => s.active && !s.finished && (!!s.pending || !!s.players[s.turn]?.timeUp) && roscoNextTurn(s) !== null
 
 /** Ganador(es): más aciertos; a igualdad, menos fallos. */
 export function roscoWinners(s: RoscoState): number[] {
@@ -226,15 +253,18 @@ export function applyRoscoAction(g: GameState, a: RoscoAction): GameState {
       if (!players.length) return g
       // arranca el reloj del primero
       players[0] = run(players[0], a.now ?? Date.now())
-      return { ...g, rosco: { ...r, active: true, players, turn: 0, finished: false, awarded: false } }
+      return { ...g, rosco: { ...r, active: true, players, turn: 0, finished: false, awarded: false, lastKo: null, pending: null, showAnswer: false } }
     }
     case 'roscoMark':
       return set(roscoMark(r, a.result, a.now))
     case 'roscoClock': {
       if (!r.active || r.finished) return g
       const players = r.players.map((p, i) => (i === r.turn ? (a.run ? run(p, a.now) : pause(p, a.now)) : p))
-      return { ...g, rosco: { ...r, players } }
+      // arrancar el reloj a mano también deja de esperar
+      return { ...g, rosco: { ...r, players, ...(a.run ? { pending: null, showAnswer: false } : {}) } }
     }
+    case 'roscoShowAnswer':
+      return r.pending ? { ...g, rosco: { ...r, showAnswer: a.show } } : g
     case 'roscoTimeUp':
       return set(roscoTimeUp(r, a.now))
     case 'roscoFix': {
@@ -247,7 +277,7 @@ export function applyRoscoAction(g: GameState, a: RoscoAction): GameState {
     case 'roscoSetTurn': {
       if (!r.players[a.turn] || r.players[a.turn].done) return g
       const players = r.players.map((p) => pause(p, a.now))
-      return { ...g, rosco: { ...r, players, turn: a.turn } }
+      return { ...g, rosco: { ...r, players, turn: a.turn, pending: null, showAnswer: false } }
     }
     case 'roscoUndo': {
       // corrige el estado de una letra del concursante en turno (por si te equivocas de tecla)
@@ -269,4 +299,18 @@ export function applyRoscoAction(g: GameState, a: RoscoAction): GameState {
     default:
       return g
   }
+}
+
+/**
+ * Letra que se enseña abajo en el plató: mientras espera a "Pasar turno", la letra en la que falló o pasó
+ * (con su respuesta si está activado "Mostrar respuesta"); si no, la letra actual del que juega.
+ */
+export function roscoShownLetter(s: RoscoState): { letter: RoscoLetter | null; answer: string | null } {
+  const pd = s.pending
+  if (pd && s.players[pd.player]) {
+    const letter = s.players[pd.player].letters[pd.index] ?? null
+    return { letter, answer: s.showAnswer && letter ? letter.respuesta : null }
+  }
+  const p = s.players[s.turn]
+  return { letter: p?.letters[p.current] ?? null, answer: null }
 }

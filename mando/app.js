@@ -913,13 +913,23 @@ function roscoScreen(m, g) {
             ]),
             h('span', 'mut', { fontSize: 13 }, [(g.def.modo === 'contiene' ? 'Contiene la ' : 'Empieza por ') + g.def.letra]),
             h('span', 'spacer'),
-            tap(h('button', 'b', { minHeight: 40 }, [running ? 'Pausar reloj' : 'Seguir reloj']), () => send({ t: 'rosco', op: 'clock' }))
+            g.waiting ? null : tap(h('button', 'b', { minHeight: 40 }, [running ? 'Pausar reloj' : 'Seguir reloj']), () => send({ t: 'rosco', op: 'clock' }))
           ]),
+          g.pending && g.pending.result !== 'time'
+            ? h('div', '', { fontSize: 14, fontWeight: 700, color: g.pending.result === 'ko' ? '#ff8a3d' : '#ececef' }, [
+                `${g.pending.result === 'ko' ? 'Fallo' : 'Pasapalabra'} en la ${g.pending.letra} · reloj parado`
+              ])
+            : null,
           h('div', '', { fontSize: 18, fontWeight: 600, lineHeight: 1.35 }, [g.def.definicion]),
           h('div', '', { display: 'flex', alignItems: 'baseline', gap: 10 }, [
             h('span', 'ok', { fontSize: 30, fontWeight: 800, letterSpacing: '0.02em' }, [g.def.respuesta.toUpperCase()]),
-            h('span', 'priv', { color: '#9a9aa3' }, ['SOLO TÚ'])
-          ])
+            h('span', 'priv', { color: '#9a9aa3' }, [g.showAnswer ? 'EN EL PLATÓ' : 'SOLO TÚ'])
+          ]),
+          g.pending
+            ? tap(h('button', 'b' + (g.showAnswer ? ' on' : ''), { minHeight: 44 }, [g.showAnswer ? 'Ocultar la respuesta en el plató' : 'Mostrar la respuesta en el plató']), () =>
+                send({ t: 'rosco', op: 'answer' })
+              )
+            : null
         ])
       : h('div', 'mut', { fontSize: 15, padding: '10px 0' }, [g.finished ? 'Rosco terminado.' : p && p.timeUp ? `Tiempo agotado para ${p.name}.` : '']),
     h('span', 'spacer'),
@@ -927,14 +937,15 @@ function roscoScreen(m, g) {
     g.players.length === 2 && !g.finished ? tap(h('button', 'b', { minHeight: 44 }, ['Cambiar turno']), () => send({ t: 'rosco', op: 'swap' })) : null,
     h('div', '', { display: 'flex', gap: 8 }, [
       roscoBtn('Acierto', 'se queda el turno', '#22a06b', 'ok', { flex: '1', height: 108 }, p),
-      roscoBtn('Fallo', g.players.length === 2 ? 'pasa el turno' : 'para el reloj', '#e8742a', 'ko', { flex: '1', height: 108 }, p)
+      roscoBtn('Fallo', 'para el reloj', '#e8742a', 'ko', { flex: '1', height: 108 }, p)
     ]),
-    roscoBtn('Pasapalabra', g.players.length === 2 ? 'pasa el turno' : 'para el reloj', '#2e2e34', 'pasa', { width: '100%', height: 80, border: '1px solid #44444c' }, p)
+    roscoBtn('Pasapalabra', 'para el reloj', '#2e2e34', 'pasa', { width: '100%', height: 80, border: '1px solid #44444c' }, p)
   )
 }
 function roscoBtn(t, sub, bg, op, style, p) {
   const b = h('button', 'g3', Object.assign({ background: bg }, style), [t, h('small', null, null, [sub])])
-  b.disabled = !p || p.done || S.snap.game.finished
+  // en espera (tras fallo o pasapalabra) primero hay que pasar el turno o continuar
+  b.disabled = !p || p.done || S.snap.game.finished || !!S.snap.game.waiting
   return tap(b, () => send({ t: 'rosco', op }), true)
 }
 function fixSheet(sheet, close, player, index, letra) {

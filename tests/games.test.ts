@@ -2,7 +2,22 @@ import { describe, expect, it } from 'vitest'
 import { estimationPoints, estimationResult, finalStandings, niceScale, quienOptions, roman, winnerWord } from '../src/shared/games'
 import type { Question } from '../src/shared/questions'
 import type { Target } from '../src/shared/quiz'
-import { buildLetters, defaultRosco, nextLetter, roscoMark, roscoPassTurn, roscoPoints, roscoStats, roscoTimeUp, roscoWaiting, roscoWinners, type RoscoLetter, type RoscoState } from '../src/shared/rosco'
+import {
+  applyRoscoAction,
+  buildLetters,
+  defaultRosco,
+  nextLetter,
+  roscoMark,
+  roscoNextTurn,
+  roscoPassTurn,
+  roscoPoints,
+  roscoStats,
+  roscoTimeUp,
+  roscoWaiting,
+  roscoWinners,
+  type RoscoLetter,
+  type RoscoState
+} from '../src/shared/rosco'
 import { applyAction, defaultState } from '../src/shared/state'
 import type { GameState } from '../src/shared/types'
 
@@ -56,15 +71,97 @@ describe('rosco', () => {
     expect(r.finished).toBe(true)
   })
 
-  it('con dos jugadores el turno cambia al fallar o pasar, no al acertar', () => {
-    let r = rosco(2)
+  it('al fallar o pasar se para el reloj y el turno se queda hasta "Pasar turno"; al acertar sigue', () => {
+    let r = rosco(2, 'ABCD')
+    r = { ...r, players: [r.players[0], { ...r.players[1], endsAt: null }] } // solo corre el reloj del que juega
     r = roscoMark(r, 'ok', 10)
     expect(r.turn).toBe(0)
-    r = roscoMark(r, 'ko', 10)
-    expect(r.turn).toBe(1)
+    expect(r.players[0].endsAt).not.toBeNull() // acierto: el reloj sigue
+    expect(roscoWaiting(r)).toBe(false)
+    r = roscoMark(r, 'ko', 2000) // falla la B
+    expect(r.turn).toBe(0) // no cambia todavía: su cámara y su rosco siguen en el plató
     expect(r.players[0].endsAt).toBeNull()
-    r = roscoMark(r, 'pasa', 10)
+    expect(r.players[0].remainingMs).toBe(98000)
+    expect(r.players[1].endsAt).toBeNull() // el del otro tampoco corre
+    expect(r.pending).toEqual({ player: 0, index: 1, result: 'ko' })
+    expect(r.showAnswer).toBe(true) // «Mostrar respuesta al fallar» viene activado
+    expect(roscoWaiting(r)).toBe(true)
+    expect(roscoNextTurn(r)).toBe(1)
+    r = roscoPassTurn(r, 5000)
+    expect(r.turn).toBe(1)
+    expect(r.players[1].endsAt).toBe(5000 + 100000) // arranca SU reloj
+    expect(r.players[0].endsAt).toBeNull()
+    expect(r.pending).toBeNull()
+    expect(r.showAnswer).toBe(false)
+    r = roscoMark(r, 'pasa', 6000)
+    expect(r.turn).toBe(1)
+    expect(r.pending?.result).toBe('pasa')
+    expect(r.showAnswer).toBe(false) // con pasapalabra no se enseña la respuesta
+    r = roscoPassTurn(r, 7000)
     expect(r.turn).toBe(0)
+    expect(r.players[0].current).toBe(2) // sigue en la letra siguiente a la que falló
+    expect(r.players[0].endsAt).toBe(7000 + 98000)
+  })
+
+  it('«Mostrar respuesta al fallar» desactivado, y mostrarla u ocultarla a mano', () => {
+    const g0 = { ...defaultState(), rosco: { ...rosco(2), revealOnKo: false } }
+    let g = applyRoscoAction(g0, { type: 'roscoMark', result: 'ko', now: 10 })
+    expect(g.rosco.showAnswer).toBe(false)
+    g = applyRoscoAction(g, { type: 'roscoShowAnswer', show: true })
+    expect(g.rosco.showAnswer).toBe(true)
+    g = applyRoscoAction(g, { type: 'roscoShowAnswer', show: false })
+    expect(g.rosco.showAnswer).toBe(false)
+    // sin espera no hay respuesta que enseñar
+    g = applyRoscoAction(g, { type: 'roscoPassTurn', now: 20 })
+    expect(applyRoscoAction(g, { type: 'roscoShowAnswer', show: true })).toBe(g)
+  })
+
+  it('con un solo concursante el botón es "Continuar": reanuda su reloj en la siguiente letra', () => {
+    let r = rosco(1, 'ABC')
+    r = roscoMark(r, 'ko', 1000)
+    expect(roscoWaiting(r)).toBe(true)
+    expect(roscoNextTurn(r)).toBe(0)
+    expect(r.players[0].endsAt).toBeNull()
+    r = roscoPassTurn(r, 3000)
+    expect(r.turn).toBe(0)
+    expect(r.players[0].current).toBe(1)
+    expect(r.players[0].endsAt).toBe(3000 + 99000)
+    expect(roscoWaiting(r)).toBe(false)
+    // sin espera, "Pasar turno" (Tab) con uno solo no hace nada
+    expect(roscoPassTurn(r, 4000)).toBe(r)
+  })
+
+  it('si el otro ya terminó, tras fallar se continúa con el mismo; si falla su última letra también espera', () => {
+    // el segundo ya ha terminado
+    let r = rosco(2, 'AB')
+    r = { ...r, players: [r.players[0], { ...r.players[1], done: true, endsAt: null }] }
+    r = roscoMark(r, 'pasa', 1000)
+    expect(roscoNextTurn(r)).toBe(0) // "Continuar"
+    r = roscoPassTurn(r, 2000)
+    expect(r.turn).toBe(0)
+    expect(r.players[0].endsAt).not.toBeNull()
+    // falla su última letra con el otro aún jugando: espera, y al pasar juega el otro
+    let q = rosco(2, 'A')
+    q = roscoMark(q, 'ko', 500)
+    expect(q.players[0].done).toBe(true)
+    expect(q.finished).toBe(false)
+    expect(q.turn).toBe(0)
+    expect(roscoWaiting(q)).toBe(true)
+    q = roscoPassTurn(q, 600)
+    expect(q.turn).toBe(1)
+    // y si ya no queda nadie, el rosco termina sin esperar
+    q = roscoMark(q, 'ko', 700)
+    expect(q.finished).toBe(true)
+    expect(roscoWaiting(q)).toBe(false)
+  })
+
+  it('arrancar el reloj a mano también deja de esperar', () => {
+    let g = { ...defaultState(), rosco: rosco(1) }
+    g = applyRoscoAction(g, { type: 'roscoMark', result: 'pasa', now: 10 })
+    expect(roscoWaiting(g.rosco)).toBe(true)
+    g = applyRoscoAction(g, { type: 'roscoClock', run: true, now: 20 })
+    expect(roscoWaiting(g.rosco)).toBe(false)
+    expect(g.rosco.players[0].endsAt).not.toBeNull()
   })
 
   it('si un jugador termina, sigue el otro hasta acabar', () => {

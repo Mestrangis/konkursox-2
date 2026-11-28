@@ -1,5 +1,5 @@
 // El rosco (según design/KONKURSOX 2.html): letras en círculo alrededor de la cámara del concursante en turno.
-import { remainingMs, roscoStats, roscoWinners, type RoscoPlayer } from '../../shared/rosco'
+import { remainingMs, roscoShownLetter, roscoStats, roscoWinners, type RoscoPlayer } from '../../shared/rosco'
 import { ROSCO_ALPHABET } from '../../shared/questions'
 import type { GameState, SlotId } from '../../shared/types'
 import { bevelBar, camFrame, h, type CamFrameEl } from '../ds/components'
@@ -74,7 +74,23 @@ export function buildRoscoScene(s: GameState): Scene {
   const lead = h('span', 'k-caption', { fontSize: 18 })
   const big = h('span', 'k-rosco__letter')
   const def = h('span', 'k-question', { fontSize: 42 })
-  root.append(h('div', 'k-track', { top: 960 }), bevelBar({ box: { x: 100, y: 900, w: 1720, h: 120 }, c: 48 }, [h('span', 'k-rosco__lead', {}, [lead, big]), def], { gap: 30 }))
+  const ansWord = h('span', 'k-rosco__ans-word')
+  const ans = h('span', 'k-rosco__ans', { display: 'none' }, [h('span', 'k-caption', { fontSize: 18 }, ['Respuesta']), ansWord])
+  const defBar = bevelBar(
+    { box: { x: 100, y: 900, w: 1720, h: 120 }, c: 48 },
+    [h('span', 'k-rosco__lead', {}, [lead, big]), h('span', '', { display: 'flex', flexDirection: 'column', gap: 8, minWidth: 0 }, [def, ans])],
+    { gap: 30 }
+  )
+  defBar.classList.add('k-flow')
+  root.append(h('div', 'k-track', { top: 960 }), defBar)
+  /** respuesta bajo la definición (al fallar, hasta pasar el turno) */
+  const showAnswer = (a: string | null) => {
+    ans.style.display = a ? '' : 'none'
+    ansWord.textContent = (a ?? '').toUpperCase()
+    def.style.fontSize = a ? '34px' : ''
+    defBar.style.top = a ? '856px' : ''
+    defBar.style.height = a ? `${900 + 120 - 856}px` : ''
+  }
 
   const update = (st: GameState) => {
     const ro = st.rosco
@@ -83,7 +99,7 @@ export function buildRoscoScene(s: GameState): Scene {
     p.letters.forEach((l, i) => {
       const el = letterEls[i]
       if (!el) return
-      const isCur = i === p.current && !p.done && !ro.finished
+      const isCur = i === p.current && !p.done && !ro.finished && !ro.pending
       el.className = `k-lt k-lt--${isCur ? 'cur' : l.status}`
     })
     name.textContent = targetName(st, p.target)
@@ -121,12 +137,16 @@ export function buildRoscoScene(s: GameState): Scene {
       big.style.display = 'none'
       def.textContent = `Tiempo agotado para ${targetName(st, p.target)}`
     } else {
-      const l = p.letters[p.current]
+      // en espera (fallo o pasapalabra) sigue la letra en la que estaba, con la respuesta si toca
+      const { letter: l, answer } = roscoShownLetter(ro)
       big.style.display = ''
       lead.textContent = l?.modo === 'contiene' ? 'Contiene la' : 'Con la'
       big.textContent = l?.letra ?? ''
       def.textContent = l?.definicion ?? ''
+      showAnswer(answer)
+      return
     }
+    showAnswer(null)
   }
   update(s)
   return {

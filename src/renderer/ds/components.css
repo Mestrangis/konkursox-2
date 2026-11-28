@@ -642,6 +642,19 @@
   border-right: 1px solid rgba(201, 169, 97, 0.5);
   flex: none;
 }
+.k-rosco__ans {
+  display: flex;
+  align-items: baseline;
+  gap: 14px;
+}
+.k-rosco__ans-word {
+  font-family: var(--k-font-display);
+  font-size: 40px;
+  font-weight: 700;
+  letter-spacing: 0.04em;
+  line-height: 1;
+  color: var(--k-gold-300);
+}
 .k-rosco__letter {
   font-family: var(--k-font-display);
   font-size: 52px;

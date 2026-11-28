@@ -1,7 +1,7 @@
 // Rosco (design/panel.html: "Juego · Rosco · 2 concursantes").
 import { ROSCO_ALPHABET } from '../../../shared/questions'
 import { sameTarget, turnTargets, type Target } from '../../../shared/quiz'
-import { buildLetters, remainingMs, roscoPoints, roscoStats, roscoWaiting, roscoWinners, type RoscoAction, type RoscoPlayer } from '../../../shared/rosco'
+import { buildLetters, remainingMs, roscoNextTurn, roscoPoints, roscoStats, roscoWaiting, roscoWinners, type RoscoAction, type RoscoPlayer } from '../../../shared/rosco'
 import type { GameState } from '../../../shared/types'
 import { askConfirm, btn, contextMenu, h, kbd, mmss, nameOf, sw, type Ctx, type Screen } from '../ui'
 import { airBadge, flowSteps, goButton } from './common'
@@ -18,7 +18,7 @@ export function createRoscoScreen(ctx: Ctx): Screen {
   // ---------------------------------------------------------------- acciones
   function mark(res: 'ok' | 'ko' | 'pasa'): void {
     const s = S()
-    if (!s.rosco.active || s.rosco.finished) return
+    if (!s.rosco.active || s.rosco.finished || roscoWaiting(s.rosco)) return
     r({ type: 'roscoMark', result: res, now: Date.now() })
     ctx.cue(res === 'ok' ? 'correcto' : res === 'ko' ? 'error' : 'pasapalabra')
   }
@@ -33,10 +33,14 @@ export function createRoscoScreen(ctx: Ctx): Screen {
     if (!s.rosco.active || !p || p.done) return
     r({ type: 'roscoClock', run: p.endsAt === null, now: Date.now() })
   }
-  /** Cambia de concursante sin marcar pasapalabra (y arranca su reloj). También "Pasar turno" tras acabarse el tiempo. */
+  /** "Pasar turno" (o "Continuar" si no hay otro) tras fallo, pasapalabra o tiempo; también cambiar de turno a mano (Tab). */
   function swap(): void {
     const s = S()
-    if (s.rosco.players.length === 2 && !s.rosco.finished) r({ type: 'roscoPassTurn', now: Date.now() })
+    if (!s.rosco.finished && (s.rosco.players.length === 2 || roscoWaiting(s.rosco))) r({ type: 'roscoPassTurn', now: Date.now() })
+  }
+  function toggleAnswer(): void {
+    const s = S()
+    if (s.rosco.pending) r({ type: 'roscoShowAnswer', show: !s.rosco.showAnswer })
   }
 
   async function start(): Promise<void> {
@@ -248,6 +252,11 @@ export function createRoscoScreen(ctx: Ctx): Screen {
               num('Puntos por acierto', s.rosco.pointsPerHit, (n) => r({ type: 'roscoConfig', patch: { pointsPerHit: n } })),
               num('Bote por completarlo (0 = sin bote)', s.rosco.jackpot, (n) => r({ type: 'roscoConfig', patch: { jackpot: Math.max(0, n) } }))
             ]),
+            h('label', '', { display: 'flex', alignItems: 'center', gap: 8, fontSize: 13 }, [
+              sw(s.rosco.revealOnKo !== false, () => r({ type: 'roscoConfig', patch: { revealOnKo: S().rosco.revealOnKo === false } }), 'Mostrar respuesta al fallar'),
+              'Mostrar respuesta al fallar',
+              h('span', 'mut', { fontSize: 12 }, ['(en el plató, bajo la definición, hasta que pases el turno)'])
+            ]),
             h('span', 'mut', { fontSize: 12 }, ['Cada concursante juega su propio rosco. Si eliges el mismo para los dos, tendrán las mismas definiciones.'])
           ]
         )
@@ -418,7 +427,9 @@ export function createRoscoScreen(ctx: Ctx): Screen {
         ])
       ])
     })
-    const l = p.letters[p.current]
+    // mientras espera se sigue viendo la letra en la que falló o pasó (como en el plató)
+    const pend = ro.pending && ro.players[ro.pending.player] ? ro.pending : null
+    const l = pend ? ro.players[pend.player].letters[pend.index] : p.letters[p.current]
     const def = h('div', 'pnl', { padding: '20px 22px', display: 'flex', gap: 22, alignItems: 'stretch' }, [
       h(
         'div',
@@ -469,14 +480,27 @@ export function createRoscoScreen(ctx: Ctx): Screen {
     const big = (cls: string, label: string, key: string, run: () => void) => {
       const b = h('button', `big3 ${cls}`, {}, [h('span', '', {}, [label]), kbd(key)])
       b.onclick = run
-      b.disabled = p.done
+      b.disabled = p.done || waiting
       return b
     }
     const waiting = roscoWaiting(ro)
-    const other = ro.players.length === 2 ? ro.players[1 - ro.turn] : null
+    const to = roscoNextTurn(ro)
     const passGo = goButton()
-    passGo.set(`Pasar turno a ${other ? nameOf(s, other.target) : ''}`, 'Su reloj arranca al pulsar', waiting ? swap : null, true)
+    if (to !== null && to !== ro.turn) passGo.set(`Pasar turno a ${nameOf(s, ro.players[to].target)}`, 'Cambia la cámara y arranca su reloj', waiting ? swap : null, true)
+    else passGo.set('Continuar', 'Reanuda su reloj en la siguiente letra', waiting ? swap : null, true)
     waitRun = waiting ? swap : null
+    const answerBtn = btn(ro.showAnswer ? 'Ocultar la respuesta en el plató' : 'Mostrar la respuesta en el plató', toggleAnswer, `b ghost${ro.showAnswer ? ' on' : ''}`, 'R')
+    const waitBanner =
+      waiting && pend && pend.result !== 'time' && l
+        ? [
+            h('div', `banner${pend.result === 'ko' ? ' bad' : ''}`, { fontSize: 15, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }, [
+              h('span', '', { flex: 1 }, [
+                `${pend.result === 'ko' ? 'Fallo' : 'Pasapalabra'} de ${nameOf(s, ro.players[pend.player].target)} en la ${l.letra} · reloj parado · Espacio: ${to !== null && to !== ro.turn ? 'pasar turno' : 'continuar'}`
+              ]),
+              answerBtn
+            ])
+          ]
+        : []
     const clockBtn = btn(p.endsAt !== null ? 'Pausar reloj' : 'Seguir reloj', toggleClock, 'b ghost', 'P')
     const undoBtn = btn('Corregir la última letra', () => ctx.send({ type: 'undo', game: 'rosco' }), 'b ghost', 'Ctrl Z')
     undoBtn.disabled = !s.runtime.undo.rosco
@@ -484,6 +508,7 @@ export function createRoscoScreen(ctx: Ctx): Screen {
       h('div', 'gscroll', {}, [
         h('div', '', { display: 'flex', gap: 12 }, cards),
         ...lastKoBar(s),
+        ...waitBanner,
         ...(p.timeUp ? [h('div', 'banner bad', { fontSize: 15, fontWeight: 700 }, [`Tiempo agotado para ${nameOf(s, p.target)}${waiting ? ' · pulsa "Pasar turno" cuando quieras' : ''}`])] : []),
         def
       ]),
@@ -495,7 +520,9 @@ export function createRoscoScreen(ctx: Ctx): Screen {
           undoBtn,
           btn('Terminar el rosco', async () => (await askConfirm('¿Dar el rosco por terminado?', 'Se suman los puntos.', 'Terminar')) && r({ type: 'roscoFinish' }), 'b ghost'),
           h('span', 'spacer'),
-          h('span', 'mut', { fontSize: 12 }, [ro.players.length === 2 ? 'Fallo y Pasapalabra pasan el turno al otro concursante' : 'Fallo y Pasapalabra paran el reloj: sigue con P'])
+          h('span', 'mut', { fontSize: 12 }, [
+            ro.players.length === 2 ? 'Fallo y Pasapalabra paran el reloj: el turno pasa al pulsar «Pasar turno»' : 'Fallo y Pasapalabra paran el reloj: sigue con «Continuar»'
+          ])
         ])
       ])
     )
@@ -523,6 +550,7 @@ export function createRoscoScreen(ctx: Ctx): Screen {
     const lk = s.rosco.lastKo
     if ((k === 'g' || k === 'h') && lk && s.rosco.players[lk.player]?.letters[lk.index]?.status === 'ko') fix(lk.player, lk.index, k === 'g' ? 'ok' : 'pasa')
     else if (k === ' ' && waitRun) waitRun()
+    else if (k === 'r' && s.rosco.pending) toggleAnswer()
     else if (k === 'a') mark('ok')
     else if (k === 'f') mark('ko')
     else if (k === ' ') mark('pasa')
@@ -540,7 +568,12 @@ export function createRoscoScreen(ctx: Ctx): Screen {
       const ro = s.rosco
       const live = ro.active && !ro.finished && ro.players.length > 0
       if (!live) return { label: 'Empezar el rosco', after: 'Se prepara en el panel (roscos y concursantes)', enabled: !!goRun }
-      if (waitRun) return { label: 'Pasar turno', after: 'Su reloj arranca al pulsar', enabled: true }
+      if (waitRun) {
+        const to = roscoNextTurn(ro)
+        return to !== null && to !== ro.turn
+          ? { label: `Pasar turno a ${nameOf(s, ro.players[to].target)}`, after: 'Cambia la cámara y arranca su reloj', enabled: true }
+          : { label: 'Continuar', after: 'Reanuda su reloj en la siguiente letra', enabled: true }
+      }
       return { label: 'Rosco en juego', after: '', enabled: false }
     }
   }

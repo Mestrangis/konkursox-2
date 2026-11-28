@@ -207,7 +207,7 @@ export function initRemote(d: Deps): { render(s: GameState): void; openDialog():
         else if (cmd.op === 'vol' && typeof cmd.v === 'number') ctx.send({ type: 'setAudio', patch: { musicVolume: Math.max(0, Math.min(1, cmd.v)) } })
         break
       case 'rosco':
-        key(cmd.op === 'ok' ? 'a' : cmd.op === 'ko' ? 'f' : cmd.op === 'pasa' ? ' ' : cmd.op === 'clock' ? 'p' : 'Tab')
+        key(cmd.op === 'ok' ? 'a' : cmd.op === 'ko' ? 'f' : cmd.op === 'pasa' ? ' ' : cmd.op === 'clock' ? 'p' : cmd.op === 'answer' ? 'r' : 'Tab')
         break
       case 'load':
         scr.remoteLoad?.(cmd.ref, cmd.id)
